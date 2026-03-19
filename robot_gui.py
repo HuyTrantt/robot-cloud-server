@@ -1,10 +1,8 @@
 import tkinter as tk
 from tkinter import messagebox
-import rsa_md5
+import rsa_md5  
 import requests
-import base64
 
-# Nếu bạn chạy localhost thì dùng địa chỉ này. Khi đưa lên Cloud thật, ta sẽ đổi URL này.
 CLOUD_URL = "https://robot-cloud-server-x5i2.onrender.com"
 
 class CloudRoboticsGUI:
@@ -45,31 +43,37 @@ class CloudRoboticsGUI:
         self.lbl_verify.pack(pady=5)
 
     def generate_keys(self):
-        # 1. Tạo khóa của Robot
-        self.robot_pub, self.robot_priv = rsa.newkeys(512)
+        # 1. Tạo khóa của Robot bằng thuật toán tự viết (Chọn p=17, q=19)
+        self.robot_pub, self.robot_priv = rsa_md5.generate_rsa_keys(17, 19)
+        
         # 2. Lấy khóa công khai của Cloud thông qua API
         try:
             response = requests.get(f"{CLOUD_URL}/get_cloud_pubkey")
-            cloud_pub_str = response.json()['cloud_pubkey']
-            self.cloud_pub = rsa.PublicKey.load_pkcs1(cloud_pub_str.encode('utf-8'))
+            data = response.json()
+            # Khóa bây giờ là một list [e, n], ta chuyển về tuple (e, n)
+            self.cloud_pub = tuple(data['cloud_pubkey'])
             messagebox.showinfo("Thành công", "Đã tạo khóa Robot và lấy Khóa công khai từ Cloud!")
         except Exception as e:
-            messagebox.showerror("Lỗi kết nối", "Không thể kết nối đến Cloud. Hãy chắc chắn Server đang chạy.")
+            messagebox.showerror("Lỗi kết nối", f"Không thể kết nối đến Cloud: {e}")
 
     def encrypt_message(self):
         if not self.cloud_pub:
             messagebox.showwarning("Cảnh báo", "Hãy tạo/lấy khóa trước!")
             return
-        msg = self.msg_entry.get().encode('utf-8')
-        self.encrypted_msg = rsa.encrypt(msg, self.cloud_pub)
+            
+        msg = self.msg_entry.get()
+        # Dùng hàm rsa_encrypt tự viết (trả về chuỗi Hex)
+        self.encrypted_msg = rsa_md5.rsa_encrypt(msg, self.cloud_pub)
         messagebox.showinfo("Thành công", "Đã mã hóa thông điệp bằng Khóa công khai của Cloud.")
 
     def generate_signature(self):
         if not self.robot_priv:
             messagebox.showwarning("Cảnh báo", "Hãy tạo khóa trước!")
             return
-        msg = self.msg_entry.get().encode('utf-8')
-        self.signature = rsa.sign(msg, self.robot_priv, 'MD5')
+            
+        msg = self.msg_entry.get()
+        # Dùng hàm rsa_sign_md5 tự viết (trả về chuỗi Hex)
+        self.signature = rsa_md5.rsa_sign_md5(msg, self.robot_priv)
         messagebox.showinfo("Thành công", "Đã tạo chữ ký số bằng Khóa riêng của Robot (MD5).")
 
     def send_to_cloud(self):
@@ -77,20 +81,20 @@ class CloudRoboticsGUI:
             messagebox.showwarning("Cảnh báo", "Hãy mã hóa và tạo chữ ký trước khi gửi!")
             return
 
-        # Giả lập can thiệp dữ liệu nếu được tick
         payload_msg = self.encrypted_msg
+        
+        # Giả lập can thiệp: Thay đổi ký tự cuối cùng của chuỗi Hex
         if self.tamper_var.get() == 1:
-            payload_msg = self.encrypted_msg[:-1] + b'\x00' # Làm hỏng 1 byte
+            payload_msg = payload_msg[:-1] + ('0' if payload_msg[-1] != '0' else '1')
 
-        # Đóng gói dữ liệu gửi qua API
+        # Đóng gói dữ liệu (Không cần base64 nữa vì dữ liệu đã là chuỗi Hex an toàn)
         payload = {
-            'encrypted_msg': base64.b64encode(payload_msg).decode('utf-8'),
-            'signature': base64.b64encode(self.signature).decode('utf-8'),
-            'robot_pubkey': self.robot_pub.save_pkcs1().decode('utf-8')
+            'encrypted_msg': payload_msg,
+            'signature': self.signature,
+            'robot_pubkey': self.robot_pub  # Truyền đi mảng [e, n]
         }
 
         try:
-            # Gửi lên Cloud thật
             response = requests.post(f"{CLOUD_URL}/cloud_process", json=payload)
             result = response.json()
 
